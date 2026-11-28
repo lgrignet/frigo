@@ -46,21 +46,23 @@ class ShoppingRepository @Inject constructor(
 
     suspend fun moveToStock(shoppingItem: ShoppingEntity, storageId: String) {
         val userId = shoppingItem.userId
-        val qty = shoppingItem.quantity.toDoubleOrNull() ?: 0.0
+        // Accepte la virgule décimale ; une quantité illisible ou nulle vaut 1 plutôt que 0
+        // (sinon l'achat serait ajouté au stock avec une quantité vide).
+        val qty = shoppingItem.quantity.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 } ?: 1.0
 
-        if (shoppingItem.itemId != null) {
+        val existingItem = shoppingItem.itemId?.let { itemDao.getItemById(it) }
+        if (existingItem != null) {
             // Update existing item
-            val existingItem = itemDao.getAllItems().first().find { it.id == shoppingItem.itemId }
-            if (existingItem != null) {
-                val updatedItem = existingItem.copy(
-                    quantity = existingItem.quantity + qty,
-                    storageId = storageId,
-                    updatedAt = Instant.now().toString()
-                )
-                itemDao.insertItem(updatedItem)
-                syncManager.syncItem(updatedItem, "put")
-            }
+            val updatedItem = existingItem.copy(
+                quantity = existingItem.quantity + qty,
+                storageId = storageId,
+                updatedAt = Instant.now().toString()
+            )
+            itemDao.insertItem(updatedItem)
+            syncManager.syncItem(updatedItem, "put")
         } else {
+            // Pas d'article lié, ou article supprimé entre-temps : on en crée un nouveau
+            // pour ne pas perdre l'achat.
             // Create new item from shopping list
             val newItem = ItemEntity(
                 id = UUID.randomUUID().toString(),

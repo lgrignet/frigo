@@ -36,7 +36,9 @@ class ExpiryWorker @AssistedInject constructor(
         val items = stockRepository.getItems(userId).first()
         val warningDays = prefs.expiryWarningDays
         
+        // Les articles épuisés (quantité 0) n'ont plus rien à surveiller.
         val expiringItems = items.filter { item ->
+            if (item.quantity <= 0) return@filter false
             item.expiryDate?.let { dateStr ->
                 if (dateStr.isBlank()) return@let false
                 try {
@@ -49,15 +51,24 @@ class ExpiryWorker @AssistedInject constructor(
             } ?: false
         }
 
-        if (expiringItems.isNotEmpty()) {
+        // Déduplication : on mémorise "id|date" des articles déjà signalés pour ne pas
+        // renotifier chaque jour les mêmes (une nouvelle date de péremption re-notifie).
+        val notifiedPrefs = applicationContext.getSharedPreferences("msm_expiry_notified", Context.MODE_PRIVATE)
+        val alreadyNotified = notifiedPrefs.getStringSet("keys", emptySet()) ?: emptySet()
+        val currentKeys = expiringItems.associateBy { "${it.id}|${it.expiryDate}" }
+        val newItems = currentKeys.filterKeys { it !in alreadyNotified }.values.toList()
+        // On ne garde que les clés encore pertinentes (les articles résolus sont oubliés).
+        notifiedPrefs.edit().putStringSet("keys", currentKeys.keys.toSet()).apply()
+
+        if (newItems.isNotEmpty()) {
             // La langue de l'appli est pilotée par prefs.lang (Room) ; on force cette locale
             // sur le contexte du Worker, qui sinon suivrait la langue du système.
             val ctx = localizedContext(prefs.lang)
             val title = ctx.getString(R.string.notif_expiry_title)
-            val message = if (expiringItems.size == 1) {
-                ctx.getString(R.string.notif_expiry_single, expiringItems.first().name)
+            val message = if (newItems.size == 1) {
+                ctx.getString(R.string.notif_expiry_single, newItems.first().name)
             } else {
-                ctx.getString(R.string.notif_expiry_multiple, expiringItems.size)
+                ctx.getString(R.string.notif_expiry_multiple, newItems.size)
             }
             notificationHelper.showExpiryNotification(title, message)
         }
