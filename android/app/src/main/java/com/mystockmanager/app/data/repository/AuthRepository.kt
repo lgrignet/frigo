@@ -20,6 +20,8 @@ import com.mystockmanager.app.data.remote.AccountApi
 import com.mystockmanager.app.data.remote.AccountApiException
 import com.mystockmanager.app.data.remote.AccountAuthResponse
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.util.UUID
 import javax.inject.Inject
@@ -312,24 +314,32 @@ class AuthRepository @Inject constructor(
 
     /** Révoque le device_token côté serveur (best-effort) puis efface la session locale. */
     suspend fun logout() {
-        val token = sessionManager.getDeviceToken()
-        if (token != null) {
+        // NonCancellable : l'appelant (lifecycleScope de l'activité) peut être annulé en
+        // pleine déconnexion ; on ne doit jamais s'arrêter entre la purge et l'effacement
+        // de la session (base vidée mais session encore active).
+        withContext(NonCancellable) {
+            val token = sessionManager.getDeviceToken()
+            if (token != null) {
+                try {
+                    accountApi.logout(token)
+                } catch (e: Exception) {
+                    Log.w("AuthRepository", "Révocation du device_token impossible (réseau ?)", e)
+                }
+            }
             try {
-                accountApi.logout(token)
-            } catch (e: Exception) {
-                Log.w("AuthRepository", "Révocation du device_token impossible (réseau ?)", e)
+                // Un seul compte par appareil, le serveur de synchronisation fait foi : on vide
+                // le contenu du foyer en local (sans message de sync) pour que la prochaine
+                // connexion le reconstruise depuis le serveur, sans restes d'un autre compte.
+                itemDao.deleteAll()
+                storageDao.deleteAll()
+                shopDao.deleteAll()
+                unitDao.deleteAll()
+                domicileDao.deleteAll()
+                shoppingDao.deleteAll()
+            } finally {
+                sessionManager.clearSession()
             }
         }
-        // Un seul compte par appareil, le serveur de synchronisation fait foi : on vide
-        // le contenu du foyer en local (sans message de sync) pour que la prochaine
-        // connexion le reconstruise depuis le serveur, sans restes d'un autre compte.
-        itemDao.deleteAll()
-        storageDao.deleteAll()
-        shopDao.deleteAll()
-        unitDao.deleteAll()
-        domicileDao.deleteAll()
-        shoppingDao.deleteAll()
-        sessionManager.clearSession()
     }
 
     fun isLoggedIn(): Boolean = sessionManager.isLoggedIn()
